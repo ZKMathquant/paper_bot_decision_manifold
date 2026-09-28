@@ -129,3 +129,16 @@ def push_to_github(user, repo, token, files, trigger_inputs=None, private=True, 
             time.sleep(4)
         log(f"  ! files pushed but auto-trigger failed ({t.status_code}): start it from the Actions tab")
     return ok_all
+
+
+def dispatch(user, repo, token, inputs, log=print):
+    """Start a NEW workflow run with the given inputs (what the 'Run workflow' button does).
+    GitHub's 'Re-run' button cannot change inputs, this can."""
+    H = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}
+    api = f"https://api.github.com/repos/{user}/{repo}"
+    branch = requests.get(api, headers=H).json().get("default_branch", "main")
+    r = requests.post(f"{api}/actions/workflows/trade.yml/dispatches", headers=H,
+                      json={"ref": branch, "inputs": {k: str(v) for k, v in inputs.items()}})
+    ok = r.status_code in (201, 204)
+    log(f"  {'run started -> https://github.com/%s/%s/actions' % (user, repo) if ok else 'x dispatch failed %s %s' % (r.status_code, r.text[:200])}")
+    return ok
