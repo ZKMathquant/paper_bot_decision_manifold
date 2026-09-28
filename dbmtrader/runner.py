@@ -88,7 +88,7 @@ class CloudRunner:
             self.main.post("\U0001F9FE orders: " + ", ".join(f"{o['side']} {o['symbol']} ${o['notional']:,.0f}" for o in orders))
 
     def control_tick(self):
-        for o in self.b.new_fills():
+        for o in self.b.new_fills(): 
             self.main.post(f"\u2705 filled {o.side} {o.symbol} qty {o.filled_qty} @ {o.filled_avg_price}")
         s = self.snapshot()
         if s and self.control.message_id:
@@ -165,8 +165,17 @@ def run_from_env(client=None, cfg=None):
     tp = os.getenv("TAKE_PROFIT_PCT"); L["take_profit_pct"] = float(tp) if tp not in (None, "") else L["take_profit_pct"]
     dry = os.getenv("DRY_RUN", "0") in ("1", "true", "True")
     if client is None:
+        key, sec = (os.getenv("ALPACA_API_KEY") or "").strip(), (os.getenv("ALPACA_SECRET_KEY") or "").strip()
+        if not key or not sec:
+            msg = ("ALPACA_API_KEY / ALPACA_SECRET_KEY are empty in this run. Add them (your PAPER keys) under repo "
+                   "Settings > Secrets and variables > Actions > *Repository secrets* (not Variables; Environment secrets "
+                   "only work if the job declares that environment). Names must match exactly. Then start a NEW run "
+                   "with 'Run workflow' - 're-run' reuses the old inputs but does pick up new secrets.")
+            print("FATAL: " + msg)
+            WebhookSink(os.getenv("DISCORD_WEBHOOK_URL"), "discord").post("\U0001F6A8 **DBM cannot start**: " + msg)
+            raise SystemExit(2)
         from alpaca.trading.client import TradingClient
-        client = TradingClient(os.environ["ALPACA_API_KEY"], os.environ["ALPACA_SECRET_KEY"], paper=True)   # paper ONLY
+        client = TradingClient(key, sec, paper=True)   # paper ONLY
     main = WebhookSink(os.getenv("DISCORD_WEBHOOK_URL"), "discord")
     log = WebhookSink(os.getenv("DISCORD_LOG_WEBHOOK_URL"), "discord")
     slack = WebhookSink(os.getenv("SLACK_WEBHOOK_URL"), "slack")
