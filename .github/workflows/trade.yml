@@ -20,7 +20,7 @@ on:
       max_loss_pct:
         description: 'AUTO-liquidate if run PnL <= -X percent of starting equity (blank = off)'
         required: false
-        default: '0.05'
+        default: '0.1'
       take_profit_pct:
         description: 'AUTO-liquidate if run PnL >= +X percent (blank = off)'
         required: false
