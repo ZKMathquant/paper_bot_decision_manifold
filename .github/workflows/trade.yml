@@ -1,0 +1,73 @@
+name: DBM paper trader (Alpaca PAPER)
+
+on:
+  workflow_dispatch:
+    inputs:
+      window_hours:
+        description: 'Hours to host the bot before it stops (max 5.9; GitHub kills jobs at ~6h)'
+        required: false
+        default: '2.0'
+      scan_minutes:
+        description: 'Minutes between rebalance scans'
+        required: false
+        default: '10'
+      on_end:
+        description: 'At window end: flatten (close everything) or hold (keep positions overnight)'
+        required: false
+        default: 'flatten'
+        type: choice
+        options: [flatten, hold]
+      max_loss_pct:
+        description: 'AUTO-liquidate if run PnL <= -X percent of starting equity (blank = off)'
+        required: false
+        default: '0.05'
+      take_profit_pct:
+        description: 'AUTO-liquidate if run PnL >= +X percent (blank = off)'
+        required: false
+        default: '5'
+      dry_run:
+        description: 'Dry run: compute + log targets but send NO orders'
+        required: false
+        default: 'false'
+        type: choice
+        options: ['false', 'true']
+  # US cash session is 13:30-20:00 UTC while daylight time is in force (until 1 Nov 2026), 14:30-21:00 UTC after.
+  # Example: weekdays 13:35 UTC.  Uncomment to schedule (scheduled runs use the env defaults in config.py):
+  # schedule:
+  #   - cron: '35 13 * * 1-5'
+
+concurrency:
+  group: dbm-trader
+  cancel-in-progress: false        # never kill a live window because a new one was queued
+
+permissions:
+  contents: read
+
+jobs:
+  trade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+      - run: pip install -r requirements.txt
+      - name: Run DBM paper trader
+        env:
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          DISCORD_LOG_WEBHOOK_URL: ${{ secrets.DISCORD_LOG_WEBHOOK_URL }}
+          DISCORD_CONTROL_WEBHOOK_URL: ${{ secrets.DISCORD_CONTROL_WEBHOOK_URL }}
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+          DISCORD_ALLOWED_USER_IDS: ${{ secrets.DISCORD_ALLOWED_USER_IDS }}
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          WINDOW_HOURS: ${{ github.event.inputs.window_hours }}
+          SCAN_MINUTES: ${{ github.event.inputs.scan_minutes }}
+          ON_END: ${{ github.event.inputs.on_end }}
+          MAX_LOSS_PCT: ${{ github.event.inputs.max_loss_pct }}
+          TAKE_PROFIT_PCT: ${{ github.event.inputs.take_profit_pct }}
+          DRY_RUN: ${{ github.event.inputs.dry_run }}
+        run: python -u cloud_bot.py
