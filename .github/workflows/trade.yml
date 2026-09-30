@@ -6,11 +6,11 @@ on:
       window_hours:
         description: 'Hours to host the bot before it stops (max 5.9; GitHub kills jobs at ~6h)'
         required: false
-        default: '2.0'
+        default: '1.4'
       scan_minutes:
         description: 'Minutes between rebalance scans'
         required: false
-        default: '10'
+        default: '5'
       on_end:
         description: 'At window end: flatten (close everything) or hold (keep positions overnight)'
         required: false
@@ -20,11 +20,11 @@ on:
       max_loss_pct:
         description: 'AUTO-liquidate if run PnL <= -X percent of starting equity (blank = off)'
         required: false
-        default: '0.1'
+        default: '2'
       take_profit_pct:
         description: 'AUTO-liquidate if run PnL >= +X percent (blank = off)'
         required: false
-        default: '5'
+        default: '10'
       dry_run:
         description: 'Dry run: compute + log targets but send NO orders'
         required: false
@@ -41,7 +41,7 @@ concurrency:
   cancel-in-progress: false        # never kill a live window because a new one was queued
 
 permissions:
-  contents: read
+  contents: write   # the bot commits its own run journal (plots, orders, diversification) back to this repo
 
 jobs:
   trade:
@@ -55,6 +55,7 @@ jobs:
           cache: 'pip'
       - run: pip install -r requirements.txt
       - name: Run DBM paper trader
+        id: trade
         env:
           ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
           ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
@@ -71,3 +72,18 @@ jobs:
           TAKE_PROFIT_PCT: ${{ github.event.inputs.take_profit_pct }}
           DRY_RUN: ${{ github.event.inputs.dry_run }}
         run: python -u cloud_bot.py
+      - name: Commit run journal (plots, orders, diversification, PnL)
+        if: always()
+        run: |
+          if [ -n "$(git status --porcelain runs/ 2>/dev/null)" ]; then
+            git config user.name "dbm-trader-bot"
+            git config user.email "dbm-trader-bot@users.noreply.github.com"
+            git add runs/
+            git commit -m "run journal: $(date -u +%Y%m%d-%H%M%S)"
+            for i in 1 2 3 4 5; do
+              git pull --rebase --autostash origin "${{ github.ref_name }}" && git push && break
+              echo "push attempt $i failed, retrying..."; sleep $((i * 5))
+            done
+          else
+            echo "no runs/ changes to commit"
+          fi
