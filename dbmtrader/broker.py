@@ -8,10 +8,14 @@ def _num(x, d=0.0):
     except Exception: return d
 
 class AlpacaBroker:
-    def __init__(self, client, api_key=None, api_secret=None, price_fn=None, dry_run=False, log=print):
+    def __init__(self, client, api_key=None, api_secret=None, price_fn=None, dry_run=False, log=print, tag=None):
         self.client, self.dry_run, self.log = client, dry_run, log
         self._price_fn, self._data = price_fn, None
         self._seen = set()
+        # every order this run submits is tagged client_order_id=<tag>-<n>, so fills/positions from
+        # OTHER activity on a shared paper account (other bots, manual tests) never leak into our
+        # journal or Discord feed. tag=None (e.g. dry-run/backtest use) disables tagging, not filtering.
+        self.tag = tag; self._n = 0
         if price_fn is None and api_key and api_secret:
             try:
                 from alpaca.data.historical import StockHistoricalDataClient
@@ -49,6 +53,10 @@ class AlpacaBroker:
         return out
 
     # -------------------------------------------------------------- orders
+    def _coid(self):
+        self._n += 1
+        return f"{self.tag}-{self._n}" if self.tag else None
+
     def _submit(self, sym, side, notional=None, qty=None):
         if self.dry_run:
             self.log(f"  [DRY] {side} {sym} notional={notional} qty={qty}"); return {"id": None, "symbol": sym}
@@ -57,6 +65,7 @@ class AlpacaBroker:
         s = OrderSide.BUY if side == "buy" else OrderSide.SELL
         try:
             o = self.client.submit_order(MarketOrderRequest(symbol=sym, side=s, time_in_force=TimeInForce.DAY,
+                                                            client_order_id=self._coid(),
                                                             **({"notional": round(notional, 2)} if notional else {"qty": qty})))
             return {"id": str(o.id), "symbol": sym}
         except Exception as e:
@@ -106,8 +115,10 @@ class AlpacaBroker:
             self.log("  [DRY] close_all_positions(cancel_orders=True)"); return True
         self.client.close_all_positions(cancel_orders=True); return True
 
-    def new_fills(self, since=None):
-        """Filled orders not yet reported."""
+    def new_fills(self, since=None, universe=None):
+        """Filled orders not yet reported, restricted to THIS run: by client_order_id tag when we
+        tagged our own orders, and always by `universe` (belt-and-braces against a shared paper
+        account that has other bots / manual trades / crypto orders on it)."""
         if self.dry_run: return []
         try:
             from alpaca.trading.requests import GetOrdersRequest
@@ -117,6 +128,12 @@ class AlpacaBroker:
             self.log(f"  ! fills poll failed: {e}"); return []
         out = []
         for o in orders:
-            if str(o.status).lower().endswith("filled") and str(o.id) not in self._seen:
-                self._seen.add(str(o.id)); out.append(o)
+            if not str(o.status).lower().endswith("filled") or str(o.id) in self._seen:
+                continue
+            if universe is not None and o.symbol not in universe:
+                continue
+            coid = getattr(o, "client_order_id", None) or ""
+            if self.tag and not coid.startswith(self.tag):
+                continue
+            self._seen.add(str(o.id)); out.append(o)
         return out
