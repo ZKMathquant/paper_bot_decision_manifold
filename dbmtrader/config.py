@@ -78,3 +78,12 @@ def get_config(**overrides):
 
 def tickers(role=None):
     return [t for t, (r, *_) in UNIVERSE.items() if role is None or r == role]
+
+def arb_tickers():
+    """Every ticker that appears as a leg of a candidate stat-arb pair."""
+    out = []
+    for a, b, _ in CANDIDATE_PAIRS:
+        for t in (a, b):
+            if t not in out:
+                out.append(t)
+    return out
