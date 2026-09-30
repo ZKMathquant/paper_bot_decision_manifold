@@ -7,3 +7,5 @@ yfinance
 requests
 alpaca-py
 pytz
+openpyxl
+matplotlib
