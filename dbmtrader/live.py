@@ -63,4 +63,21 @@ class LiveEngine:
         row = self.S.loc[self.strategy.px.index[self.i]].to_dict()
         target, diag = self.strategy.step(self.i, row, capital=capital, refresh=False, advance=False, score_floor=floor)
         diag["intraday_spy_z"] = round(float(z), 2); diag["intraday_floor"] = floor
+        diag["latent"] = self.latent_point()
         return target, diag
+
+    def latent_point(self):
+        """2D bottleneck projection of the window ending at the last completed bar (for plotting
+        the live 'position' against the B2 training manifold). None if B2 did not fit."""
+        b2 = self.strategy.b2
+        if b2.ae is None:
+            return None
+        from .boundaries import manifold_inputs, windows
+        W = self.cfg["manifold"]["window"]
+        R = self.strategy.ret[b2.cols].iloc[max(1, self.i - W - 5 + 1): self.i + 1]
+        Z = manifold_inputs(R).dropna()
+        X, idx = windows(Z, W)
+        if len(X) == 0:
+            return None
+        z = b2.latent(X[-1:])[0, :2]
+        return (float(z[0]), float(z[1]))
