@@ -3,7 +3,7 @@ Files are read from disk (the notebook writes them with %%writefile), so cloud =
 import base64, pathlib, time
 import requests
 
-REQS = "numpy\npandas\nscipy\nscikit-learn\nstatsmodels\nyfinance\nrequests\nalpaca-py\npytz\n"
+REQS = "numpy\npandas\nscipy\nscikit-learn\nstatsmodels\nyfinance\nrequests\nalpaca-py\npytz\nopenpyxl\nmatplotlib\n"
 CLOUD_BOT = '''"""Cloud entry point. All knobs come from env vars set by the workflow / repo secrets."""
 from dbmtrader.runner import run_from_env
 
@@ -55,7 +55,7 @@ concurrency:
   cancel-in-progress: false        # never kill a live window because a new one was queued
 
 permissions:
-  contents: read
+  contents: write   # the bot commits its own run journal (plots, orders, diversification) back to this repo
 
 jobs:
   trade:
@@ -69,6 +69,7 @@ jobs:
           cache: 'pip'
       - run: pip install -r requirements.txt
       - name: Run DBM paper trader
+        id: trade
         env:
           ALPACA_API_KEY: ${{{{ secrets.ALPACA_API_KEY }}}}
           ALPACA_SECRET_KEY: ${{{{ secrets.ALPACA_SECRET_KEY }}}}
@@ -85,6 +86,21 @@ jobs:
           TAKE_PROFIT_PCT: ${{{{ github.event.inputs.take_profit_pct }}}}
           DRY_RUN: ${{{{ github.event.inputs.dry_run }}}}
         run: python -u cloud_bot.py
+      - name: Commit run journal (plots, orders, diversification, PnL)
+        if: always()
+        run: |
+          if [ -n "$(git status --porcelain runs/ 2>/dev/null)" ]; then
+            git config user.name "dbm-trader-bot"
+            git config user.email "dbm-trader-bot@users.noreply.github.com"
+            git add runs/
+            git commit -m "run journal: $(date -u +%Y%m%d-%H%M%S)"
+            for i in 1 2 3 4 5; do
+              git pull --rebase --autostash origin "${{{{ github.ref_name }}}}" && git push && break
+              echo "push attempt $i failed, retrying..."; sleep $((i * 5))
+            done
+          else
+            echo "no runs/ changes to commit"
+          fi
 """
 
 def collect_files(pkg_dir="dbmtrader", **wf):
