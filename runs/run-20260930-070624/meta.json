@@ -1,0 +1,13 @@
+{
+  "run_id": "run-20260930-070624",
+  "started_at": "07:06:31",
+  "dry_run": false,
+  "on_end": "flatten",
+  "window_hours": 1.5,
+  "start_equity": 104257.01,
+  "ended_at": "08:36:32",
+  "final_equity": 104257.01,
+  "pnl": 0.0,
+  "pnl_pct": 0.0,
+  "liquidated_kind": null
+}
