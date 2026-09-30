@@ -128,6 +128,7 @@ class ManifoldMonitor:
     def __init__(self, cfg):
         self.cfg, self.cols, self.scaler, self.ae = cfg, None, None, None
         self.q_lo = self.q_hi = None
+        self.train_latent_bg = None   # cached 2D projection of the training windows, for plotting only
 
     def fit(self, R, vol_ref):
         """R: DataFrame of core-asset daily returns (<= fit date). vol_ref: SPY trailing 63d vol
@@ -153,6 +154,10 @@ class ManifoldMonitor:
             warnings.simplefilter("ignore")
             ae.fit(self.scaler.transform(Xn[:cut]), self.scaler.transform(Xn[:cut]))
         self.ae = ae
+        try:
+            self.train_latent_bg = self.latent(Xn[:cut])[:, :2]
+        except Exception:
+            self.train_latent_bg = None
         e_cal = self._err(Xn[cut:])
         self.q_lo = float(np.quantile(np.log(e_cal + 1e-12), c["err_pctile_lo"]))
         self.q_hi = float(np.quantile(np.log(e_cal + 1e-12), c["err_pctile_hi"]))
