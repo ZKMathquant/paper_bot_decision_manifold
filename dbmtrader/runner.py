@@ -4,17 +4,21 @@ from .config import get_config, UNIVERSE
 from .notify import WebhookSink, LogStream, LiquidationControl
 from .broker import AlpacaBroker
 from .live import LiveEngine
+from .journal import RunJournal
 
 def _now(): return datetime.now(timezone.utc).strftime("%H:%M:%S")
+def _ts(): return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 class CloudRunner:
     LABEL = {"loss": "too much loss - cutting it", "profit": "decent profit - locking it in",
              "auto_loss": f"AUTO stop: run loss limit hit", "auto_profit": "AUTO: take-profit target hit"}
 
-    def __init__(self, broker, engine, main, control, cfg, dry_run=False, clock=time.time, sleep=time.sleep):
+    def __init__(self, broker, engine, main, control, cfg, dry_run=False, clock=time.time, sleep=time.sleep,
+                runs_dir="runs"):
         self.b, self.e, self.main, self.control, self.cfg = broker, engine, main, control, cfg
         self.live = cfg["live"]; self.dry = dry_run; self.clock, self.sleep = clock, sleep
         self.start_equity = 0.0; self.liquidated = None; self.last_diag = {}; self.paused = False
+        self.runs_dir = runs_dir; self.journal = None; self.run_id = None
 
     # ------------------------------------------------------------------ reporting
     def snapshot(self):
@@ -26,13 +30,23 @@ class CloudRunner:
         return dict(equity=eq, pnl=pnl, pnl_pct=(pnl / self.start_equity * 100) if self.start_equity else 0.0,
                     lines=[f"{s}: {p['qty']:.2f} @ ${p['price']:.2f} (uPnL ${p['upl']:+.2f})" for s, p in pos.items()])
 
-    def panel_text(self, snap, status="LIVE"):
+    def _div_line(self, target):
+        if not self.journal:
+            return ""
+        d = self.journal.diversification_summary(target or {})
+        def fmt(share, effN, names):
+            top = sorted(share.items(), key=lambda x: -x[1])[:2]
+            top = ", ".join(f"{t} {s:.0%}" for t, s in top if s > 0) or "none held"
+            return f"effN {effN:.2f} ({top})"
+        return f"div: hedge {fmt(d['hedge'], d['hedge_effN'], None)} | arb {fmt(d['arb'], d['arb_effN'], None)}\n"
+
+    def panel_text(self, snap, status="LIVE", target=None):
         d = self.last_diag
         arrow = "\U0001F4C8" if snap["pnl"] >= 0 else "\U0001F4C9"
         t = (f"\U0001F39B\uFE0F **DBM run control - {status}**{' (DRY RUN)' if self.dry else ''}\n"
              f"{arrow} **Run PnL: ${snap['pnl']:+,.2f} ({snap['pnl_pct']:+.2f}%)** | equity ${snap['equity']:,.2f}\n"
              f"Regime **{d.get('state', '?')}** score {d.get('score', '?')} | hedge x{d.get('hedge_intensity', '?')} | "
-             f"containment scale {d.get('contain_scale', '?')} | gross {d.get('gross', '?')}\n"
+             f"containment scale {d.get('contain_scale', '?')} | gross {d.get('gross', '?')}\n" + self._div_line(target) +
              f"Positions ({len(snap['lines'])}): " + (" | ".join(snap["lines"][:6]) or "flat") +
              f"\n_updated {_now()} UTC, reactions polled every {self.live['poll_seconds']}s_")
         if status == "LIVE":
@@ -40,7 +54,7 @@ class CloudRunner:
                   f"| {LiquidationControl.PAUSE} pause new orders while present")
         return t
 
-    def report(self, label):
+    def report(self, label, target=None):
         s = self.snapshot()
         if not s: return None
         d = self.last_diag
@@ -49,7 +63,7 @@ class CloudRunner:
         self.main.post(f"**{label}** | equity ${s['equity']:,.2f} | PnL ${s['pnl']:+,.2f} ({s['pnl_pct']:+.2f}%)\n"
                        f"regime **{d.get('state')}** (score {d.get('score')}, flip {d.get('flip')}, manifold {d.get('manifold')}, "
                        f"vix {d.get('vix')}) | hedge x{d.get('hedge_intensity')} | containment m*={d.get('m_star')} "
-                       f"scale {d.get('contain_scale')}\n" + ("\n".join(s["lines"]) or "(flat)"))
+                       f"scale {d.get('contain_scale')}\n" + self._div_line(target) + ("\n".join(s["lines"]) or "(flat)"))
         return s
 
     # ------------------------------------------------------------------ actions
@@ -72,7 +86,10 @@ class CloudRunner:
         prices = self.b.last_prices(syms)
         target, diag = self.e.scan(prices, capital=E)
         prev_state = self.last_diag.get("state")
-        self.last_diag = diag
+        self.last_diag = diag; self.last_target = target
+        if self.journal:
+            pnl = E - self.start_equity
+            self.journal.record_scan(_ts(), diag, target, E, pnl, (pnl / self.start_equity * 100) if self.start_equity else 0.0)
         force = prev_state is not None and diag["state"] != prev_state and diag["state"] in ("STRESS", "CRISIS")
         print(f"  target ({diag['state']}, score {diag['score']}, m*={diag['m_star']}, scale {diag['contain_scale']}, "
               f"spy_z {diag.get('intraday_spy_z')}): " + ", ".join(f"{k} {v:.3f}" for k, v in sorted(target.items(), key=lambda x: -x[1])))
@@ -88,11 +105,14 @@ class CloudRunner:
             self.main.post("\U0001F9FE orders: " + ", ".join(f"{o['side']} {o['symbol']} ${o['notional']:,.0f}" for o in orders))
 
     def control_tick(self):
-        for o in self.b.new_fills(): 
+        fills = self.b.new_fills(universe=set(UNIVERSE))
+        if self.journal:
+            self.journal.record_fills(fills)
+        for o in fills:
             self.main.post(f"\u2705 filled {o.side} {o.symbol} qty {o.filled_qty} @ {o.filled_avg_price}")
         s = self.snapshot()
         if s and self.control.message_id:
-            self.control.update_panel(self.panel_text(s))
+            self.control.update_panel(self.panel_text(s, target=getattr(self, "last_target", None)))
         if s:
             ml, tp = self.live.get("max_run_loss_pct"), self.live.get("take_profit_pct")
             if ml and s["pnl_pct"] <= -abs(ml): return dict(kind="auto_loss", user="auto")
@@ -104,14 +124,21 @@ class CloudRunner:
     # ------------------------------------------------------------------ main loop
     def run(self, hours=None):
         L = self.live; hours = hours or L["window_hours"]
+        self.run_id = f"run-{datetime.now(timezone.utc):%Y%m%d-%H%M%S}"
+        if hasattr(self.b, "tag"):
+            self.b.tag = f"dbm-{self.run_id}"
         self.start_equity = self.b.equity()
         clk = self.b.clock(); is_open = bool(clk.is_open)
-        self.main.post(f"\U0001F680 **DBM window started** | {hours:.2f}h | scan {L['scan_minutes']}m | on_end={L['on_end']} | "
+        self.main.post(f"\U0001F680 **DBM window started** | {self.run_id} | {hours:.2f}h | scan {L['scan_minutes']}m | on_end={L['on_end']} | "
                        f"auto-stop loss {L['max_run_loss_pct']}% / TP {L['take_profit_pct']}% | equity ${self.start_equity:,.2f}"
                        + (" | DRY RUN" if self.dry else ""))
         if not is_open:
             print(f"  i market closed now; next open {getattr(clk, 'next_open', '?')}. Bot will wait inside the window.")
         self.e.prepare(market_open=is_open)
+        self.journal = RunJournal(self.runs_dir, self.run_id, dict(
+            run_id=self.run_id, started_at=_now(), dry_run=self.dry, on_end=L["on_end"],
+            window_hours=hours, start_equity=self.start_equity))
+        self.journal.set_background(getattr(self.e.strategy.b2, "train_latent_bg", None))
         if self.control.enabled:
             s = self.snapshot()
             if s: self.control.open_panel(self.panel_text(s))
@@ -144,13 +171,24 @@ class CloudRunner:
                 except Exception as e: print(f"  [FLATTEN FAILED] {e} - check Alpaca manually")
             else:
                 print("Window ending. on_end=hold: positions kept (next run resumes from actual holdings).")
-            final = self.report("Final")
+            final = self.report("Final", target=getattr(self, "last_target", None))
             if final and self.control.message_id:
                 how = (f"liquidated at {self.liquidated['at']} UTC by {self.liquidated['user']} ({self.LABEL.get(self.liquidated['kind'])})"
                        if self.liquidated else ("window ended, flattened" if L["on_end"] == "flatten" else "window ended, positions held"))
-                self.control.update_panel(self.panel_text(final, status=f"ENDED - {how}"))
+                self.control.update_panel(self.panel_text(final, status=f"ENDED - {how}", target=getattr(self, "last_target", None)))
             self.main.post("\U0001F6D1 **DBM window ended** - " + ("liquidated early." if self.liquidated else
                            ("flattened." if L["on_end"] == "flatten" else "positions held.")))
+            if self.journal:
+                end_meta = dict(ended_at=_now(), final_equity=final["equity"] if final else None,
+                                pnl=final["pnl"] if final else None, pnl_pct=final["pnl_pct"] if final else None,
+                                liquidated_kind=self.liquidated["kind"] if self.liquidated else None)
+                try:
+                    paths = self.journal.finalize(end_meta)
+                    print(f"  journal written: {len(paths['run_files'])} run files + {len(paths['overlay_files'])} overlay files under {self.runs_dir}/")
+                    self.main.post(f"\U0001F4C8 diversification & manifold-trajectory plots for **{self.run_id}** saved to `{self.runs_dir}/{self.run_id}/` "
+                                   f"(overlay of all runs updated in `{self.runs_dir}/_overlay/`).")
+                except Exception as e:
+                    print(f"  ! journal write failed: {e}")
 
 def run_from_env(client=None, cfg=None):
     """Entry point for cloud_bot.py: every knob comes from env vars (GitHub Actions secrets/inputs)."""
@@ -193,6 +231,7 @@ def run_from_env(client=None, cfg=None):
     try:
         print(f"DBM cloud window {datetime.now(timezone.utc):%Y-%m-%d %H:%M:%S} UTC | dry_run={dry}")
         broker = AlpacaBroker(client, os.getenv("ALPACA_API_KEY"), os.getenv("ALPACA_SECRET_KEY"), dry_run=dry)
-        CloudRunner(broker, LiveEngine(cfg), Fan(), control, cfg, dry_run=dry).run(L["window_hours"])
+        CloudRunner(broker, LiveEngine(cfg), Fan(), control, cfg, dry_run=dry,
+                   runs_dir=os.getenv("RUNS_DIR", "runs")).run(L["window_hours"])
     finally:
         for s in reversed(streams): s.stop()
