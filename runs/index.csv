@@ -1,3 +1,4 @@
 run_id,started_at,ended_at,dry_run,on_end,window_hours,start_equity,final_equity,pnl,pnl_pct,liquidated_kind,n_scans,n_fills
 run-20260930-070624,07:06:31,08:36:32,False,flatten,1.5,104257.01,104257.01,0.0,0.0,,0,0
 run-20260930-154006,15:40:15,17:04:16,False,flatten,1.4,104067.77,104028.27,-39.5,-0.03795603576400263,,17,7
+run-20261002-185205,18:52:13,19:52:14,False,flatten,1.0,104019.83,104055.65,35.81999999999243,0.03443574172346987,,12,7
