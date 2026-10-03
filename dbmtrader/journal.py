@@ -34,10 +34,37 @@ def _share_and_effN(weights, names):
     return dict(zip(names, share)), (1.0 / hhi if hhi > 0 else 0.0)
 
 
+def migrate_legacy_runs(runs_dir="runs"):
+    """One-time, idempotent: the first version of this bot wrote runs/run-*/ and runs/_overlay/ at
+    the top level. Move them under runs/live/ so old and new runs end up in the same place. Safe to
+    call every run (no-ops once migrated)."""
+    import shutil
+    legacy = [d for d in glob.glob(os.path.join(runs_dir, "run-*")) if os.path.isdir(d)]
+    if not legacy and not os.path.exists(os.path.join(runs_dir, "index.csv")):
+        return []
+    dest = os.path.join(runs_dir, "live")
+    os.makedirs(dest, exist_ok=True)
+    moved = []
+    for d in legacy:
+        t = os.path.join(dest, os.path.basename(d))
+        if not os.path.exists(t):
+            shutil.move(d, t); moved.append(t)
+    for extra in ("_overlay", "index.csv"):
+        src = os.path.join(runs_dir, extra)
+        if os.path.exists(src) and not os.path.exists(os.path.join(dest, extra)):
+            shutil.move(src, os.path.join(dest, extra)); moved.append(os.path.join(dest, extra))
+    return moved
+
+
 class RunJournal:
-    def __init__(self, runs_dir, run_id, meta):
-        self.dir = os.path.join(runs_dir, run_id)
-        self.runs_dir, self.run_id, self.meta = runs_dir, run_id, dict(meta)
+    def __init__(self, runs_dir, run_id, meta, category="live"):
+        """category: 'live' | 'historical/intraday' | 'historical/daily' -- each gets its own
+        subtree (runs/<category>/run-id and runs/<category>/_overlay), so live and historical
+        replay runs never mix in the per-category overlays. A separate cross-category analysis
+        (see analysis.py) scans every category together."""
+        self.category_dir = os.path.join(runs_dir, *category.split("/"))
+        self.dir = os.path.join(self.category_dir, run_id)
+        self.runs_dir, self.category, self.run_id, self.meta = runs_dir, category, run_id, dict(meta)
         os.makedirs(self.dir, exist_ok=True)
         self.scans = []       # list of dict rows (one per scan_and_trade)
         self.fills = []       # list of dict rows (one per filled order)
@@ -49,13 +76,19 @@ class RunJournal:
             self.train_bg = np.asarray(latent_bg)
 
     def record_scan(self, ts, diag, target, equity, pnl, pnl_pct):
-        lat = diag.get("latent")
+        # lat0/lat1 (plotted) prefer the LIVE intraday-updated point -- the one that actually moves
+        # scan-to-scan as prices tick -- and fall back to the frozen end-of-day point when there is
+        # no live price feed (historical daily-mode replay: there each row IS a new day, so the
+        # frozen point already moves day-to-day; see historical.py).
+        lat = diag.get("live_latent") or diag.get("latent")
+        dlat = diag.get("latent")
         row = dict(t=ts, state=diag.get("state"), score=diag.get("score"), flip=diag.get("flip"),
                    manifold=diag.get("manifold"), vix=diag.get("vix"), spy_z=diag.get("intraday_spy_z"),
-                   m_star=diag.get("m_star"), contain_scale=diag.get("contain_scale"),
+                   live_flip=diag.get("live_flip"), m_star=diag.get("m_star"), contain_scale=diag.get("contain_scale"),
                    hedge_intensity=diag.get("hedge_intensity"), gross=diag.get("gross"),
                    equity=equity, pnl=pnl, pnl_pct=pnl_pct,
-                   lat0=None if lat is None else lat[0], lat1=None if lat is None else lat[1])
+                   lat0=None if lat is None else lat[0], lat1=None if lat is None else lat[1],
+                   daily_lat0=None if dlat is None else dlat[0], daily_lat1=None if dlat is None else dlat[1])
         hs, he = _share_and_effN(target, HEDGE)
         as_, ae = _share_and_effN(target, ARB)
         for t in HEDGE:
@@ -96,7 +129,7 @@ class RunJournal:
         files = [os.path.join(self.dir, f) for f in
                  ("manifold_points.csv", "orders_filled.csv", "meta.json", "diversification.xlsx",
                   "manifold_trajectory.png", "diversification.png")]
-        return dict(run_files=files, index_csv=os.path.join(self.runs_dir, "index.csv"), overlay_files=overlay_paths)
+        return dict(run_files=files, index_csv=os.path.join(self.category_dir, "index.csv"), overlay_files=overlay_paths)
 
     def _write_diversification_xlsx(self, S):
         path = os.path.join(self.dir, "diversification.xlsx")
@@ -145,7 +178,7 @@ class RunJournal:
         fig.tight_layout(); fig.savefig(path, dpi=110); plt.close(fig)
 
     def _append_index_row(self):
-        path = os.path.join(self.runs_dir, "index.csv")
+        path = os.path.join(self.category_dir, "index.csv")
         row = {**{k: self.meta.get(k) for k in
                   ("run_id", "started_at", "ended_at", "dry_run", "on_end", "window_hours",
                    "start_equity", "final_equity", "pnl", "pnl_pct", "liquidated_kind")},
@@ -155,9 +188,9 @@ class RunJournal:
 
     # ------------------------------------------------------------------ cross-run overlays (reads disk)
     def build_overlays(self):
-        out_dir = os.path.join(self.runs_dir, "_overlay")
+        out_dir = os.path.join(self.category_dir, "_overlay")
         os.makedirs(out_dir, exist_ok=True)
-        run_dirs = sorted(d for d in glob.glob(os.path.join(self.runs_dir, "run-*")) if os.path.isdir(d))
+        run_dirs = sorted(d for d in glob.glob(os.path.join(self.category_dir, "run-*")) if os.path.isdir(d))
         fig, ax = plt.subplots(figsize=(7, 6))
         if self.train_bg is not None:
             ax.scatter(self.train_bg[:, 0], self.train_bg[:, 1], s=4, alpha=.2, color="gray", label="B2 training manifold")
@@ -172,7 +205,7 @@ class RunJournal:
             c = cmap(i / max(1, len(run_dirs) - 1))
             ax.plot(s["lat0"], s["lat1"], "-", color=c, alpha=.6, lw=1)
             ax.scatter(s["lat0"].iloc[-1:], s["lat1"].iloc[-1:], color=c, s=30)
-        ax.set_title(f"manifold overlay: {len(run_dirs)} runs so far (lighter=earlier, darker=later)")
+        ax.set_title(f"manifold overlay [{self.category}]: {len(run_dirs)} runs so far (lighter=earlier, darker=later)")
         fig.tight_layout(); p1 = os.path.join(out_dir, "manifold_overlay.png"); fig.savefig(p1, dpi=110); plt.close(fig)
 
         rows = []
@@ -188,7 +221,7 @@ class RunJournal:
             d = pd.DataFrame(rows)
             ax.plot(d["run_id"], d["hedge_effN"], "-o", label="hedge effective N")
             ax.plot(d["run_id"], d["arb_effN"], "-o", label="arb effective N")
-        ax.set_title("diversification (mean effective N per run) across all runs")
+        ax.set_title(f"diversification [{self.category}]: mean effective N per run")
         ax.tick_params(axis="x", rotation=60, labelsize=7); ax.legend()
         fig.tight_layout(); p2 = os.path.join(out_dir, "diversification_overlay.png"); fig.savefig(p2, dpi=110); plt.close(fig)
         return [p1, p2]
