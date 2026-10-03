@@ -1,0 +1,17 @@
+{
+  "run_id": "run-hist-daily-20261003-055020",
+  "started_at": "2026-10-03 05:50:20.333822+00:00",
+  "dry_run": true,
+  "on_end": "n/a",
+  "window_hours": null,
+  "start_equity": 100000.0,
+  "historical_start": "2014-10-06",
+  "historical_end": "2014-11-03",
+  "mode": "daily",
+  "n_days": 20,
+  "ended_at": "2026-10-03 05:50:21.531659+00:00",
+  "final_equity": 102865.38411196391,
+  "pnl": 2865.384111963911,
+  "pnl_pct": 2.865384111963909,
+  "liquidated_kind": null
+}
