@@ -1,0 +1,59 @@
+name: DBM historical replay (no live orders, no Alpaca account needed)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'daily = one scan per trading day over N trading days (weeks/months). intraday = hourly bars over N hours (a few trading days).'
+        required: false
+        default: 'daily'
+        type: choice
+        options: [daily, intraday]
+      window:
+        description: "daily mode: number of trading days to replay. intraday mode: number of hours. Each run auto-advances through history (wraps around once exhausted) so repeats don't replay the same slice."
+        required: false
+        default: '21'
+  # Safe to schedule any time, including markets closed -- this never sends a live order.
+  # schedule:
+  #   - cron: '0 3 * * *'
+
+concurrency:
+  group: dbm-historical
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+      - run: pip install -r requirements.txt
+      - name: Run historical replay
+        env:
+          MODE: ${{ github.event.inputs.mode }}
+          WINDOW: ${{ github.event.inputs.window }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          DISCORD_LOG_WEBHOOK_URL: ${{ secrets.DISCORD_LOG_WEBHOOK_URL }}
+        run: python -u historical_bot.py
+      - name: Commit run journal (plots, orders, diversification, analysis)
+        if: always()
+        run: |
+          if [ -n "$(git status --porcelain runs/ 2>/dev/null)" ]; then
+            git config user.name "dbm-trader-bot"
+            git config user.email "dbm-trader-bot@users.noreply.github.com"
+            git add runs/
+            git commit -m "historical run journal: $(date -u +%Y%m%d-%H%M%S)"
+            for i in 1 2 3 4 5; do
+              git pull --rebase --autostash origin "${{ github.ref_name }}" && git push && break
+              echo "push attempt $i failed, retrying..."; sleep $((i * 5))
+            done
+          else
+            echo "no runs/ changes to commit"
+          fi
