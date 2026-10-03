@@ -11,6 +11,14 @@ if __name__ == "__main__":
     run_from_env()
 '''
 
+HISTORICAL_BOT = '''"""Cloud entry point for historical replay runs. No Alpaca account, no live orders --
+safe to run with markets closed."""
+from dbmtrader.historical_bot import run_from_env
+
+if __name__ == "__main__":
+    run_from_env()
+'''
+
 def workflow_yaml(window_hours=5.5, scan_minutes=30, on_end="flatten", max_loss_pct=3.0, take_profit_pct=""):
     return f"""name: DBM paper trader (Alpaca PAPER)
 
@@ -103,13 +111,78 @@ jobs:
           fi
 """
 
-def collect_files(pkg_dir="dbmtrader", **wf):
+def historical_workflow_yaml(mode="daily", window=21):
+    return f"""name: DBM historical replay (no live orders, no Alpaca account needed)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'daily = one scan per trading day over N trading days (weeks/months). intraday = hourly bars over N hours (a few trading days).'
+        required: false
+        default: '{mode}'
+        type: choice
+        options: [daily, intraday]
+      window:
+        description: "daily mode: number of trading days to replay. intraday mode: number of hours. Each run auto-advances through history (wraps around once exhausted) so repeats don't replay the same slice."
+        required: false
+        default: '{window}'
+  # Safe to schedule any time, including markets closed -- this never sends a live order.
+  # schedule:
+  #   - cron: '0 3 * * *'
+
+concurrency:
+  group: dbm-historical
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+      - run: pip install -r requirements.txt
+      - name: Run historical replay
+        env:
+          MODE: ${{{{ github.event.inputs.mode }}}}
+          WINDOW: ${{{{ github.event.inputs.window }}}}
+          DISCORD_WEBHOOK_URL: ${{{{ secrets.DISCORD_WEBHOOK_URL }}}}
+          DISCORD_LOG_WEBHOOK_URL: ${{{{ secrets.DISCORD_LOG_WEBHOOK_URL }}}}
+        run: python -u historical_bot.py
+      - name: Commit run journal (plots, orders, diversification, analysis)
+        if: always()
+        run: |
+          if [ -n "$(git status --porcelain runs/ 2>/dev/null)" ]; then
+            git config user.name "dbm-trader-bot"
+            git config user.email "dbm-trader-bot@users.noreply.github.com"
+            git add runs/
+            git commit -m "historical run journal: $(date -u +%Y%m%d-%H%M%S)"
+            for i in 1 2 3 4 5; do
+              git pull --rebase --autostash origin "${{{{ github.ref_name }}}}" && git push && break
+              echo "push attempt $i failed, retrying..."; sleep $((i * 5))
+            done
+          else
+            echo "no runs/ changes to commit"
+          fi
+"""
+
+
+def collect_files(pkg_dir="dbmtrader", hist_mode="daily", hist_window=21, **wf):
     files = {}
     for p in sorted(pathlib.Path(pkg_dir).glob("*.py")):
         files[f"dbmtrader/{p.name}"] = p.read_text()
     files["cloud_bot.py"] = CLOUD_BOT
+    files["historical_bot.py"] = HISTORICAL_BOT
     files["requirements.txt"] = REQS
     files[".github/workflows/trade.yml"] = workflow_yaml(**wf)
+    files[".github/workflows/historical.yml"] = historical_workflow_yaml(hist_mode, hist_window)
     return files
 
 def push_to_github(user, repo, token, files, trigger_inputs=None, private=True, log=print):
@@ -147,13 +220,27 @@ def push_to_github(user, repo, token, files, trigger_inputs=None, private=True, 
     return ok_all
 
 
-def dispatch(user, repo, token, inputs, log=print):
+def push_and_dispatch(user, repo, token, files, workflow, trigger_inputs, private=True, log=print):
+    """Push `files` (create-or-update each one, same as push_to_github) and only THEN trigger
+    `workflow`. This is the single path every "launch" cell in the notebook uses, so a cloud run
+    is never started against stale code -- whatever is currently written to disk (by the
+    %%writefile cells, reflecting any edits made earlier in this notebook) is what actually runs.
+    Just calling dispatch() on its own only starts a run on whatever code the repo ALREADY has."""
+    ok = push_to_github(user, repo, token, files, trigger_inputs=None, private=private, log=log)
+    if not ok:
+        log("  x push failed -- NOT dispatching a run, to avoid running stale/partial code")
+        return False
+    return dispatch(user, repo, token, trigger_inputs, log=log, workflow=workflow)
+
+
+def dispatch(user, repo, token, inputs, log=print, workflow="trade.yml"):
     """Start a NEW workflow run with the given inputs (what the 'Run workflow' button does).
-    GitHub's 'Re-run' button cannot change inputs, this can."""
+    GitHub's 'Re-run' button cannot change inputs, this can. workflow: "trade.yml" (live paper
+    trading) or "historical.yml" (historical replay, no broker account needed)."""
     H = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}
     api = f"https://api.github.com/repos/{user}/{repo}"
     branch = requests.get(api, headers=H).json().get("default_branch", "main")
-    r = requests.post(f"{api}/actions/workflows/trade.yml/dispatches", headers=H,
+    r = requests.post(f"{api}/actions/workflows/{workflow}/dispatches", headers=H,
                       json={"ref": branch, "inputs": {k: str(v) for k, v in inputs.items()}})
     ok = r.status_code in (201, 204)
     log(f"  {'run started -> https://github.com/%s/%s/actions' % (user, repo) if ok else 'x dispatch failed %s %s' % (r.status_code, r.text[:200])}")
