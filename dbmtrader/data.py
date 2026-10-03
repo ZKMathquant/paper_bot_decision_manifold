@@ -85,3 +85,41 @@ def load_prices_alpaca(tickers, years, api_key, api_secret):
     px = bars["close"].unstack(0)
     px.index = pd.to_datetime(px.index).tz_localize(None).normalize()
     return px.sort_index().ffill(limit=3), None
+
+def load_intraday_window(tickers, start, end, interval="60m", cache_dir=".dbm_cache"):
+    """Hourly (or other sub-daily) bars for a historical date range, for the historical intraday
+    replay. yfinance only keeps `interval='60m'` for the last ~730 days -- the replay's start/end
+    must fall inside that window. Returns {trading_day (date): {timestamp: {ticker: close}}},
+    market-hours bars only (naive UTC->exchange handling left to yfinance's own index tz)."""
+    import yfinance as yf
+    os.makedirs(cache_dir, exist_ok=True)
+    key = hashlib.md5((",".join(sorted(tickers)) + str(start) + str(end) + interval).encode()).hexdigest()
+    path = os.path.join(cache_dir, f"intraday_{key}.pkl")
+    if os.path.exists(path):
+        return pickle.load(open(path, "rb"))
+    raw = yf.download(list(tickers), start=start, end=end, interval=interval, auto_adjust=True,
+                      progress=False, threads=True)["Close"]
+    raw = raw.dropna(how="all")
+    out = {}
+    for ts, row in raw.iterrows():
+        day = ts.date()
+        out.setdefault(day, {})[ts] = {t: float(v) for t, v in row.items() if pd.notna(v)}
+    pickle.dump(out, open(path, "wb"))
+    return out
+
+
+def make_synthetic_intraday(day_dates, prev_close, tickers, bars_per_day=7, seed=0):
+    """Offline/test stand-in for load_intraday_window: a mean-reverting random walk from each day's
+    `prev_close[ticker]` across `bars_per_day` hourly bars. For plumbing tests and for running the
+    historical-intraday demo when yfinance/market data is unavailable -- NOT for real evaluation."""
+    rng = np.random.default_rng(seed)
+    out = {}
+    for day in day_dates:
+        times = [pd.Timestamp(day) + pd.Timedelta(hours=9.5 + k) for k in range(bars_per_day)]
+        bars = {}
+        level = {t: prev_close.get(t, 100.0) for t in tickers}
+        for ts in times:
+            level = {t: level[t] * (1 + rng.normal(0, 0.003)) for t in tickers}
+            bars[ts] = dict(level)
+        out[day] = bars
+    return out
