@@ -8,20 +8,29 @@ from .strategy import DBMStrategy, STATES
 from .portfolio import apply_band, turnover
 from .boundaries import VolFlipBoundary
 
-def run_backtest(px, vix=None, cfg=None, ablate=(), start=None, b1=None, verbose=False, capital=100_000.0):
+def run_backtest(px, vix=None, cfg=None, ablate=(), start=None, end=None, b1=None, verbose=False,
+                 capital=100_000.0, journal=None):
+    """journal: an optional RunJournal (see journal.py). When given, every day's decision is ALSO
+    recorded as one journal scan + one synthetic fill-set (priced at that day's close), so a
+    historical replay slice shows up in runs/ exactly like a live run -- same files, same plots,
+    directly comparable in the cross-run analysis. This does not change the backtest's own return
+    series in any way; it is a side-channel recording of the same walk-forward loop."""
     from .config import get_config
     cfg = cfg or get_config()
     st = DBMStrategy(cfg, ablate=ablate, b1=b1).bind(px, vix)
-    n = len(px); start = start or cfg["min_history_days"]
+    n = len(px); start = start or cfg["min_history_days"]; end = (n - 1) if end is None else min(end, n - 1)
+    j_equity = capital
     rt = cfg["retrain_every_days"]; band = cfg["port"]["no_trade_band"]; cost = cfg["port"]["cost_bps"] / 1e4
     ret = px.pct_change().fillna(0.0)
     bil = ret["BIL"] if "BIL" in ret else pd.Series(0.0, index=ret.index)
     w_prev, rows, diags, wlog = {}, [], [], {}
     S = None; last_state = 0
-    for i in range(start, n - 1):
+    for i in range(start, end):
         if (i - start) % rt == 0:
             st.refit(i)
             S = st.compute_scores(i, min(i + rt - 1, n - 2))
+            if journal is not None:
+                journal.set_background(st.b2.train_latent_bg)
         row = S.loc[px.index[i]]
         refresh = ((i - start) % 5 == 0)
         target, d = st.step(i, row.to_dict(), capital=capital, refresh=refresh)
@@ -35,6 +44,27 @@ def run_backtest(px, vix=None, cfg=None, ablate=(), start=None, b1=None, verbose
         r = gross_ret + cash_w * bil.iloc[i + 1] - cost * tv
         rows.append((nxt, r, tv, sum(abs(v) for v in w.values()), state_now, d["score"], d["contain_scale"], d["hedge_intensity"]))
         diags.append(d); wlog[nxt] = w
+        if journal is not None:
+            from .live import live_latent_point
+            d = {**d, "latent": live_latent_point(st, i, cfg)}   # daily-mode "motion": a new point each day
+            j_equity *= (1 + r)
+            j_pnl = j_equity - capital
+            journal.record_scan(str(nxt), d, w, j_equity, j_pnl, j_pnl / capital * 100)
+            if tv > 1e-9:
+                from types import SimpleNamespace
+                fills = []
+                for t in sorted(set(w_prev) | set(w)):
+                    dw = w.get(t, 0.0) - w_prev.get(t, 0.0)
+                    if abs(dw) * j_equity < 1.0:
+                        continue
+                    px_t = float(px[t].iloc[i + 1]) if t in px and pd.notna(px[t].iloc[i + 1]) else None
+                    if px_t is None:
+                        continue
+                    qty = abs(dw) * j_equity / px_t
+                    fills.append(SimpleNamespace(id=f"{nxt.date()}-{t}", symbol=t, side="buy" if dw > 0 else "sell",
+                                                 filled_qty=qty, filled_avg_price=px_t,
+                                                 filled_at=str(nxt), updated_at=str(nxt)))
+                journal.record_fills(fills)
         w_prev = w
         if verbose and (i - start) % 250 == 0:
             print(f"  {px.index[i].date()} state={d['state']} score={d['score']} gross={d['gross']}")
