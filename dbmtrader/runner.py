@@ -4,7 +4,8 @@ from .config import get_config, UNIVERSE
 from .notify import WebhookSink, LogStream, LiquidationControl
 from .broker import AlpacaBroker
 from .live import LiveEngine
-from .journal import RunJournal
+from .journal import RunJournal, migrate_legacy_runs
+from .analysis import build_analysis
 
 def _now(): return datetime.now(timezone.utc).strftime("%H:%M:%S")
 def _ts(): return datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -135,9 +136,10 @@ class CloudRunner:
         if not is_open:
             print(f"  i market closed now; next open {getattr(clk, 'next_open', '?')}. Bot will wait inside the window.")
         self.e.prepare(market_open=is_open)
+        migrate_legacy_runs(self.runs_dir)
         self.journal = RunJournal(self.runs_dir, self.run_id, dict(
             run_id=self.run_id, started_at=_now(), dry_run=self.dry, on_end=L["on_end"],
-            window_hours=hours, start_equity=self.start_equity))
+            window_hours=hours, start_equity=self.start_equity), category="live")
         self.journal.set_background(getattr(self.e.strategy.b2, "train_latent_bg", None))
         if self.control.enabled:
             s = self.snapshot()
@@ -184,9 +186,11 @@ class CloudRunner:
                                 liquidated_kind=self.liquidated["kind"] if self.liquidated else None)
                 try:
                     paths = self.journal.finalize(end_meta)
-                    print(f"  journal written: {len(paths['run_files'])} run files + {len(paths['overlay_files'])} overlay files under {self.runs_dir}/")
-                    self.main.post(f"\U0001F4C8 diversification & manifold-trajectory plots for **{self.run_id}** saved to `{self.runs_dir}/{self.run_id}/` "
-                                   f"(overlay of all runs updated in `{self.runs_dir}/_overlay/`).")
+                    paths["analysis_files"] = build_analysis(self.runs_dir)
+                    print(f"  journal written: {len(paths['run_files'])} run files + {len(paths['overlay_files'])} overlay files "
+                         f"+ {len(paths['analysis_files'])} cross-run analysis files under {self.journal.dir}/")
+                    self.main.post(f"\U0001F4C8 diversification & manifold-trajectory plots for **{self.run_id}** saved to `{self.journal.dir}/` "
+                                   f"(overlay updated in `{self.journal.category_dir}/_overlay/`, cross-run analysis in `{self.runs_dir}/analysis/`).")
                 except Exception as e:
                     print(f"  ! journal write failed: {e}")
 
