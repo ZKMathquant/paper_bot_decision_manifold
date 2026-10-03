@@ -6,11 +6,11 @@ on:
       window_hours:
         description: 'Hours to host the bot before it stops (max 5.9; GitHub kills jobs at ~6h)'
         required: false
-        default: '0.1'
+        default: '5.5'
       scan_minutes:
         description: 'Minutes between rebalance scans'
         required: false
-        default: '2'
+        default: '30'
       on_end:
         description: 'At window end: flatten (close everything) or hold (keep positions overnight)'
         required: false
@@ -20,7 +20,7 @@ on:
       max_loss_pct:
         description: 'AUTO-liquidate if run PnL <= -X percent of starting equity (blank = off)'
         required: false
-        default: '3'
+        default: '3.0'
       take_profit_pct:
         description: 'AUTO-liquidate if run PnL >= +X percent (blank = off)'
         required: false
