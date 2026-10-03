@@ -6,13 +6,13 @@ on:
       mode:
         description: 'daily = one scan per trading day over N trading days (weeks/months). intraday = hourly bars over N hours (a few trading days).'
         required: false
-        default: 'daily'
+        default: 'intraday'
         type: choice
         options: [daily, intraday]
       window:
         description: "daily mode: number of trading days to replay. intraday mode: number of hours. Each run auto-advances through history (wraps around once exhausted) so repeats don't replay the same slice."
         required: false
-        default: '21'
+        default: '0.5'
   # Safe to schedule any time, including markets closed -- this never sends a live order.
   # schedule:
   #   - cron: '0 3 * * *'
