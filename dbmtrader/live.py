@@ -8,6 +8,48 @@ from .config import get_config, tickers, UNIVERSE
 from .strategy import DBMStrategy, STATES
 from .boundaries import VolFlipBoundary
 
+def live_latent_point(strategy, i, cfg, extra_row=None):
+    """Free-function core of the live-diagnostic latent point: 2D B2 projection of the window
+    ending at daily bar `i`, optionally with one synthetic extra row appended. Used by LiveEngine
+    (prices from the broker) and by historical.py's intraday replay (prices from historical hourly
+    bars) so both paths move identically. None if B2 did not fit or there is not enough history."""
+    b2 = strategy.b2
+    if b2.ae is None:
+        return None
+    from .boundaries import manifold_inputs, windows
+    W, ref_span = cfg["manifold"]["window"], 21
+    need = W + ref_span + 5
+    R = strategy.ret[b2.cols].iloc[max(1, i - need + 1): i + 1]
+    if extra_row is not None:
+        R = pd.concat([R, pd.DataFrame([extra_row], index=[R.index[-1] + pd.Timedelta(hours=1)])])
+    Z = manifold_inputs(R).dropna()
+    X, idx = windows(Z, W)
+    if len(X) == 0:
+        return None
+    z = b2.latent(X[-1:])[0, :2]
+    return (float(z[0]), float(z[1]))
+
+
+def live_diagnostic(strategy, i, cfg, prices):
+    """(live_latent, live_flip) given a {ticker: price} snapshot treated as "right now", i.e. the
+    live analog of today's not-yet-closed bar, vs the close at bar `i` (the last COMPLETED bar).
+    DIAGNOSTIC ONLY -- never feeds into `target` weights; those stay EOD/causal (see strategy.py)."""
+    from .boundaries import flip_features_raw, normalize_flip
+    prev = strategy.px.iloc[i]
+    extra = {t: prices[t] / prev[t] - 1.0 for t in strategy.core if prices.get(t) and prev.get(t)}
+    if not extra:
+        return None, None
+    lat = live_latent_point(strategy, i, cfg, extra_row={t: extra.get(t, np.nan) for t in strategy.core})
+    spy0, spy1 = prev.get("SPY"), prices.get("SPY")
+    flip = None
+    if spy0 and spy1 and strategy.calm_sigma:
+        r = pd.concat([strategy.spy.iloc[: i + 1].dropna(),
+                       pd.Series([spy1 / spy0 - 1.0], index=[strategy.spy.index[i] + pd.Timedelta(hours=1)])])
+        F = normalize_flip(flip_features_raw(r, cfg["flip"]["rv_short"], cfg["flip"]["rv_long"]), strategy.calm_sigma)
+        flip = float(strategy.b1.prob(F.iloc[-1:]).iloc[0])
+    return lat, flip
+
+
 class LiveEngine:
     def __init__(self, cfg=None, px=None, vix=None, log=print, warm_days=60, b1=None):
         self.cfg = cfg or get_config(); self.log = log; self.warm = warm_days
@@ -63,21 +105,12 @@ class LiveEngine:
         row = self.S.loc[self.strategy.px.index[self.i]].to_dict()
         target, diag = self.strategy.step(self.i, row, capital=capital, refresh=False, advance=False, score_floor=floor)
         diag["intraday_spy_z"] = round(float(z), 2); diag["intraday_floor"] = floor
-        diag["latent"] = self.latent_point()
+        diag["latent"] = self.latent_point()                              # frozen: today's COMPLETED-bar window
+        diag["live_latent"], diag["live_flip"] = self.live_diagnostic(prices)
         return target, diag
 
-    def latent_point(self):
-        """2D bottleneck projection of the window ending at the last completed bar (for plotting
-        the live 'position' against the B2 training manifold). None if B2 did not fit."""
-        b2 = self.strategy.b2
-        if b2.ae is None:
-            return None
-        from .boundaries import manifold_inputs, windows
-        W = self.cfg["manifold"]["window"]
-        R = self.strategy.ret[b2.cols].iloc[max(1, self.i - W - 5 + 1): self.i + 1]
-        Z = manifold_inputs(R).dropna()
-        X, idx = windows(Z, W)
-        if len(X) == 0:
-            return None
-        z = b2.latent(X[-1:])[0, :2]
-        return (float(z[0]), float(z[1]))
+    def latent_point(self, extra_row=None):
+        return live_latent_point(self.strategy, self.i, self.cfg, extra_row=extra_row)
+
+    def live_diagnostic(self, prices):
+        return live_diagnostic(self.strategy, self.i, self.cfg, prices)
