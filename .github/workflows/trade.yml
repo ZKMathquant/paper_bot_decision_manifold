@@ -6,7 +6,7 @@ on:
       window_hours:
         description: 'Hours to host the bot before it stops (max 5.9; GitHub kills jobs at ~6h)'
         required: false
-        default: '1.4'
+        default: '1.0'
       scan_minutes:
         description: 'Minutes between rebalance scans'
         required: false
