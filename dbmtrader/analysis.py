@@ -1,13 +1,19 @@
+
+
+
 """Cross-category meta-analysis: after every run (live OR historical, daily OR intraday), rebuild
 runs/analysis/ from every run directory on disk -- one combined table + plots tracking how sessions
 evolve over time, across categories. This is the "evolution of the evolution" view, and the future
 do's/don'ts learner's natural starting dataset (one row per run with everything it needs)."""
+
+
 import os, glob, json
 import numpy as np
 import pandas as pd
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from .journal import read_points_csv
 
 CATEGORIES = [("live", "live"), ("historical/daily", "hist-daily"), ("historical/intraday", "hist-intraday")]
 
@@ -37,7 +43,7 @@ def _summarize_run(label, d):
               n_scans=np.nan, mean_score=np.nan, mean_abs_lat0=np.nan, mean_abs_lat1=np.nan,
               hedge_effN=np.nan, arb_effN=np.nan, pct_calm=np.nan, pct_stress_plus=np.nan)
     if os.path.exists(pts_p):
-        s = pd.read_csv(pts_p)
+        s = read_points_csv(pts_p)
         row["n_scans"] = len(s)
         if len(s):
             row["mean_score"] = s["score"].mean() if "score" in s else np.nan
@@ -67,7 +73,7 @@ def build_analysis(runs_dir="runs"):
 
     files = [csv_path, xlsx_path]
     if len(df):
-        order = pd.to_datetime(df["started_at"], errors="coerce").ffill()
+        order = pd.to_datetime(df["started_at"], errors="coerce", utc=True).ffill()
         idx = order.argsort()
         d2 = df.iloc[idx].reset_index(drop=True)
         x = np.arange(len(d2))

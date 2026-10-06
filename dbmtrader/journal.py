@@ -1,3 +1,6 @@
+
+
+
 """Per-run trading journal: records every scan and fill of a live window, then writes plots,
 an orders+PnL log and a diversification workbook under runs/<run_id>/, and rebuilds the
 cross-run overlays under runs/_overlay/ by reading every sibling run directory on disk (the
