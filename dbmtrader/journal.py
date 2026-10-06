@@ -1,6 +1,3 @@
-
-
-
 """Per-run trading journal: records every scan and fill of a live window, then writes plots,
 an orders+PnL log and a diversification workbook under runs/<run_id>/, and rebuilds the
 cross-run overlays under runs/_overlay/ by reading every sibling run directory on disk (the
@@ -57,6 +54,17 @@ def migrate_legacy_runs(runs_dir="runs"):
         if os.path.exists(src) and not os.path.exists(os.path.join(dest, extra)):
             shutil.move(src, os.path.join(dest, extra)); moved.append(os.path.join(dest, extra))
     return moved
+
+
+def read_points_csv(path):
+    """Tolerant reader: a run that recorded zero scans leaves a ~1-byte manifold_points.csv, which
+    makes pd.read_csv raise EmptyDataError and would take down every later analysis/overlay build."""
+    try:
+        if os.path.getsize(path) <= 1:
+            return pd.DataFrame()
+        return pd.read_csv(path)
+    except (pd.errors.EmptyDataError, OSError):
+        return pd.DataFrame()
 
 
 class RunJournal:
@@ -202,8 +210,8 @@ class RunJournal:
             f = os.path.join(rd, "manifold_points.csv")
             if not os.path.exists(f):
                 continue
-            s = pd.read_csv(f)
-            if "lat0" not in s or s["lat0"].isna().all():
+            s = read_points_csv(f)
+            if s.empty or "lat0" not in s or s["lat0"].isna().all():
                 continue
             c = cmap(i / max(1, len(run_dirs) - 1))
             ax.plot(s["lat0"], s["lat1"], "-", color=c, alpha=.6, lw=1)
@@ -216,7 +224,9 @@ class RunJournal:
             f = os.path.join(rd, "manifold_points.csv")
             if not os.path.exists(f):
                 continue
-            s = pd.read_csv(f)
+            s = read_points_csv(f)
+            if s.empty:
+                continue
             rows.append(dict(run_id=os.path.basename(rd), hedge_effN=s["hedge_effN"].mean() if "hedge_effN" in s else np.nan,
                              arb_effN=s["arb_effN"].mean() if "arb_effN" in s else np.nan))
         fig, ax = plt.subplots(figsize=(9, 4))

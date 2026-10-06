@@ -1,19 +1,23 @@
-
-
-
 """Cross-category meta-analysis: after every run (live OR historical, daily OR intraday), rebuild
 runs/analysis/ from every run directory on disk -- one combined table + plots tracking how sessions
 evolve over time, across categories. This is the "evolution of the evolution" view, and the future
 do's/don'ts learner's natural starting dataset (one row per run with everything it needs)."""
-
-
 import os, glob, json
 import numpy as np
 import pandas as pd
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-from .journal import read_points_csv
+
+
+def read_points_csv(path):
+    """Tolerant reader: zero-scan runs leave a ~1-byte CSV that makes pd.read_csv raise EmptyDataError."""
+    try:
+        if os.path.getsize(path) <= 1:
+            return pd.DataFrame()
+        return pd.read_csv(path)
+    except (pd.errors.EmptyDataError, OSError):
+        return pd.DataFrame()
 
 CATEGORIES = [("live", "live"), ("historical/daily", "hist-daily"), ("historical/intraday", "hist-intraday")]
 
