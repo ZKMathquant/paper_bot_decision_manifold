@@ -77,7 +77,7 @@ def build_analysis(runs_dir="runs"):
 
     files = [csv_path, xlsx_path]
     if len(df):
-        order = pd.to_datetime(df["started_at"], errors="coerce", utc=True).ffill()
+        order = pd.to_datetime(df["started_at"], format="mixed", errors="coerce", utc=True).ffill()
         idx = order.argsort()
         d2 = df.iloc[idx].reset_index(drop=True)
         x = np.arange(len(d2))
