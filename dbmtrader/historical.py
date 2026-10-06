@@ -32,6 +32,9 @@ from .boundaries import VolFlipBoundary
 from .analysis import build_analysis
 
 
+INTRADAY_LOOKBACK_DAYS = 700   # < yfinance's 730-day cap on 60m data, with margin
+
+
 def _cursor_path(runs_dir, mode):
     return os.path.join(runs_dir, "historical", mode, "_cursor.json")
 
@@ -98,8 +101,13 @@ def run_intraday_replay(px, vix, cfg=None, start_i=None, n_hours=6, runs_dir="ru
     n = len(px)
     bars_per_day, hours_per_day = 7, 6.5
     n_days = max(1, int(np.ceil(n_hours / hours_per_day)))
+    # yfinance serves 60m bars only for the last ~730 days, so an intraday slice must start inside that
+    # window (the daily-history cursor would otherwise walk through 2014 etc. and every download fails).
+    recent_cut = pd.Timestamp.now().normalize() - pd.Timedelta(days=INTRADAY_LOOKBACK_DAYS)
+    first_recent = int(px.index.searchsorted(recent_cut.tz_localize(px.index.tz) if px.index.tz else recent_cut))
+    intraday_min_start = max(cfg["min_history_days"], first_recent)
     if start_i is None:
-        start_i, _ = next_slice(runs_dir, "intraday", n, n_days, min_start=cfg["min_history_days"])
+        start_i, _ = next_slice(runs_dir, "intraday", n, n_days, min_start=intraday_min_start)
     end_i = min(start_i + n_days, n - 2)
     days = list(range(start_i, end_i))
     rid = run_id("hist-intraday")
@@ -119,6 +127,9 @@ def run_intraday_replay(px, vix, cfg=None, start_i=None, n_hours=6, runs_dir="ru
     core = tickers("core")
     hourly = intraday_loader(sorted(set(UNIVERSE)), str(px.index[start_i].date()), str(px.index[end_i].date()))
 
+    if not hourly:
+        log(f"  WARNING: no hourly bars returned for {px.index[start_i].date()} -> {px.index[end_i].date()}; "
+            f"this run will have 0 scans (yfinance 60m data only covers ~{INTRADAY_LOOKBACK_DAYS} days).")
     equity, w_prev = capital, {}
     for i in days:
         row = S.loc[px.index[i]].to_dict()
