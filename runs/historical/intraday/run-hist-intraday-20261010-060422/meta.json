@@ -1,0 +1,17 @@
+{
+  "run_id": "run-hist-intraday-20261010-060422",
+  "started_at": "2026-10-10 06:04:22.936731+00:00",
+  "dry_run": true,
+  "on_end": "n/a",
+  "window_hours": 0.5,
+  "start_equity": 100000.0,
+  "historical_start": "2024-11-11",
+  "historical_end": "2024-11-12",
+  "mode": "intraday",
+  "n_hours": 0.5,
+  "ended_at": "2026-10-10 06:04:25.371082+00:00",
+  "final_equity": 99547.14830967494,
+  "pnl": -452.85169032505655,
+  "pnl_pct": -0.45285169032505124,
+  "liquidated_kind": null
+}
